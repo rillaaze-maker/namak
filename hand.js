@@ -447,6 +447,14 @@ function outline(r) {
   for (let i = 1; i <= m; i++) { const c = q[i % m], e = mid(i); d += 'Q' + F(c[0]) + ' ' + F(c[1]) + ' ' + F(e[0]) + ' ' + F(e[1]); }
   return d + 'Z';
 }
+// The same outline, straight into a path that is already open.
+function trail(c, r) {
+  const n = r.x.length, q = []; if (r.blot || n < 2) return;
+  const put = (i, side) => { const a = i ? i - 1 : 0, b = i < n - 1 ? i + 1 : n - 1; let tx = r.x[b] - r.x[a], ty = r.y[b] - r.y[a]; const l = Math.hypot(tx, ty) || 1, h = r.w[i] / 2; tx = tx / l * h; ty = ty / l * h; if (side && i === 0) q.push(r.x[0] - tx * .8, r.y[0] - ty * .8); q.push(r.x[i] - side * ty + (side ? 0 : ty), r.y[i] + side * tx - (side ? 0 : tx)); if (side && i === n - 1) q.push(r.x[i] + tx * .8, r.y[i] + ty * .8); };
+  for (let i = 0; i < n; i++) put(i, 1); for (let i = n - 1; i >= 0; i--) put(i, 0);
+  const m = q.length; let x = q[m - 2], y = q[m - 1]; c.moveTo((x + q[0]) / 2, (y + q[1]) / 2);
+  for (let i = 0; i < m; i += 2) { x = q[i]; y = q[i + 1]; const j = (i + 2) % m; c.quadraticCurveTo(x, y, (x + q[j]) / 2, (y + q[j + 1]) / 2); }
+}
 // The same stroke as a plain centreline: lighter, and editable as a line.
 function centre(r) {
   const n = r.x.length; let d = 'M' + F(r.x[0]) + ' ' + F(r.y[0]);
@@ -611,25 +619,44 @@ const MAPSTYLE = { detail: 0.62, frame: 'atlas', palette: 'ink', sheet: 1000, te
 const LAYERS = ['ground', 'water', 'coast', 'limits', 'streets', 'alleys', 'rail', 'buildings', 'gardens', 'landmarks', 'wall', 'compass', 'frame'];
 const bounds = r => { let a = 1e9, b = 1e9, c = -1e9, d = -1e9; for (const q of r) { if (q[0] < a) a = q[0]; if (q[1] < b) b = q[1]; if (q[0] > c) c = q[0]; if (q[1] > d) d = q[1]; } return [a, b, c, d]; };
 
+// One small thing in a garden, or a tree on an avenue: 0 a hatched crown, 1 a ring, 2 two ticks, 3 a dot, 4 the
+// dot of an avenue. Where it stands decides how it looks, so a phone that knows the spot can draw the same one.
+function tuft(kind, x, y, su) {
+  const Q = rng('tuft' + x + ',' + y), o = { r: 0, lines: [] }, put = (p, w, calm, f) => o.lines.push({ g: 'gardens', p, w, calm, once: 1, fine: f & 1, dot: f & 2 });
+  if (kind === 0) {
+    const r = o.r = Q.in(2.5, 4.3) * su, tilt = Q.in(-.5, .5), e = Q.in(.68, .95), a0 = Q.in(0, 6), m = r > 3.2 * su ? 3 : 2;
+    put(o.crown = Array.from({ length: 10 }, (_, j) => { const a = a0 + j * .7, X = Math.cos(a) * r, Y = Math.sin(a) * r * e * (1 + .08 * Math.sin(j * 2.3)); return [x + X * Math.cos(tilt) - Y * Math.sin(tilt), y + X * Math.sin(tilt) + Y * Math.cos(tilt)]; }), .62, .3, 1);
+    for (let j = 0; j < m; j++) { const t = (j + 1) / (m + 1) * 2 - 1, h = Math.sqrt(1 - t * t) * r * .86 * e; put([[x + t * r + h * .18, y - h], [x + t * r - h * .18, y + h]], .5, .2, 0); }
+  } else if (kind === 1) { const r = o.r = Q.in(1, 1.7) * su, a0 = Q.in(0, 6), full = Q() < .5; put(Array.from({ length: 6 }, (_, j) => { const a = a0 + j * (full ? 1.15 : .75); return [x + Math.cos(a) * r, y + Math.sin(a) * r * .85]; }), .52, .15, 1); }
+  else if (kind === 2) { o.r = 1.7 * su; for (const e of [0, 1.7]) put([[x + e * su, y - 1.4 * su], [x + (e + .3) * su, y + 1.2 * su]], .5, .1, 0); }
+  else if (kind === 3) { o.r = su; put([[x - .3, y - .15], [x + .35, y + .3]], Q.in(.6, 1.05), 0, 2); }
+  else put([[x - .35, y - .2], [x + .4, y + .25]], .95, 0, 2);
+  return o;
+}
+
 function map(data, opt) {
   const o = Object.assign({}, MAPSTYLE, opt), st = styleOf(o.style), seed = String(o.seed === undefined ? 1 : o.seed);
-  const V = data.view, asp = V.aspect || 1, S0 = Math.max(600, Math.min(o.vast || 2600, o.sheet)), W = asp >= 1 ? S0 : S0 * asp, H = asp >= 1 ? S0 / asp : S0;
+  const V = data.view, asp = V.aspect || 1, S0 = o.near ? o.sheet : Math.max(600, Math.min(o.vast || 2600, o.sheet)), W0 = asp >= 1 ? S0 : S0 * asp, H0 = asp >= 1 ? S0 / asp : S0;
+  // The nearest view of a whole city (o.near) is too large for one table. First every choice is made for the
+  // city as a whole: which streets, which names, where they stand (o.plan). Then it is drawn a window at a
+  // time (o.part), each a little wider than what it keeps, so that neighbours draw the same line where they meet.
+  const part = o.part, W = part ? part.w + 2 * part.m : W0, H = part ? part.h + 2 * part.m : H0, ox = part ? part.x - part.m : 0, oy = part ? part.y - part.m : 0, zb = S0 / 1000;
   const tehran = Math.hypot((V.lon - 51.4) * .81, V.lat - 35.7) < .6, known = tehran ? KNOWN : [], famous = tehran ? FAMOUS : [];
-  const z = S0 / 1000, zz = Math.sqrt(z), A = W * H / 1e6, pal = paints(PALETTES[o.palette] || PALETTES.ink, o.colours), washes = [], more = o.names || 1;   // a bigger sheet: same pen, more city. o.names: more names than one page would hold
+  const z = o.near ? 1 : S0 / 1000, zz = Math.sqrt(z), A = W * H / 1e6, pal = paints(PALETTES[o.palette] || PALETTES.ink, o.colours), washes = [], more = o.names || 1;   // a bigger sheet: same pen, more city. o.names: more names than one page would hold
   // Any layer can be taken off. The drawing is worked out in full either way, so
   // the rest does not move when one goes.
   const on = k => !(o.show && o.show[k] === false); let mute = false; const layer = k => { mute = !on(k); };
   const kx = Math.cos(V.lat * Math.PI / 180) * 111.2, k = S0 / V.km;          // page units per km
-  const u = st.room, su = Math.sqrt(u), R = rng(seed + 'map');
-  const flat = (lon, lat) => [W / 2 + (lon - V.lon) * kx * k, H / 2 - (lat - V.lat) * 111.2 * k];
+  const u = st.room, su = Math.sqrt(u); let R = rng(seed + 'map'), owner = null;      // owner: the point that says which window keeps a thing
+  const flat = (lon, lat) => [W0 / 2 + (lon - V.lon) * kx * k, H0 / 2 - (lat - V.lat) * 111.2 * k];
   // Nobody copies proportions exactly. One slow bend over the whole page, so
   // streets still meet where they should.
   const ws = hash(seed + 'warp'), wa = (o.bend || 9) * st.loose;   // o.bend: the same bend on a bigger sheet, so levels of one map lie on each other
-  const back = (x, y) => { let X = x, Y = y; for (let i = 0; i < 6; i++) { X = x - wa * noise2(X / (240 * z), Y / (240 * z), ws); Y = y - wa * noise2(X / (240 * z) + 9, Y / (240 * z), ws + 3); } return [V.lon + (X - W / 2) / (kx * k), V.lat - (Y - H / 2) / (111.2 * k)]; };   // page -> lon, lat
-  const P = q => { const [x, y] = flat(q[0], q[1]); return [x + wa * noise2(x / (240 * z), y / (240 * z), ws), y + wa * noise2(x / (240 * z) + 9, y / (240 * z), ws + 3)]; };
+  const back = (x, y) => { let X = x, Y = y; for (let i = 0; i < 6; i++) { X = x - wa * noise2(X / (240 * zb), Y / (240 * zb), ws); Y = y - wa * noise2(X / (240 * zb) + 9, Y / (240 * zb), ws + 3); } return [V.lon + (X - W0 / 2) / (kx * k), V.lat - (Y - H0 / 2) / (111.2 * k)]; };   // page -> lon, lat
+  const P = q => { const [x, y] = flat(q[0], q[1]); return [x - ox + wa * noise2(x / (240 * zb), y / (240 * zb), ws), y - oy + wa * noise2(x / (240 * zb) + 9, y / (240 * zb), ws + 3)]; };
   const line = p => p.map(P);
-  const strokes = [], labels = [];
-  const add = (g, p, w, x) => { if (p.length > 1 && !mute) strokes.push(Object.assign({ g, p, w, id: g + strokes.length }, x)); };
+  const strokes = [], labels = [], grown = [], spot = v => Math.round(v * 4) / 4;      // grown: near, what stands in gardens, as kind and place
+  const add = (g, p, w, x) => { if (p.length > 1 && !mute) strokes.push(Object.assign({ g, p, w, id: g + strokes.length }, owner ? { own: owner } : null, x)); };
   const d = Math.max(0, Math.min(1, o.detail)), atlas = o.frame === 'atlas', M = (atlas ? 54 : 46) * zz, es = hash(seed + 'edge');
 
   // ---- the edge of the drawing
@@ -638,9 +665,10 @@ function map(data, opt) {
   let inside;
   if (o.frame === 'city' && border) inside = (x, y) => x > M * .5 && y > M * .5 && x < W - M * .5 && y < H - M * .5 && inRings(big, x, y);
   else if (o.frame === 'loose') inside = (x, y) => {            // the drawing just stops
-    const a = Math.atan2((y - H / 2) / H, (x - W / 2) / W), r = Math.hypot((x - W / 2) / (W / 2 - 22), (y - H / 2) / (H / 2 - 22));
+    if (o.near) { x += ox; y += oy; }
+    const e = o.near ? 2 : 1, a = Math.atan2((y - H0 / 2) / H0, (x - W0 / 2) / W0), r = Math.hypot((x - W0 / 2) / (W0 / 2 - 22 * e), (y - H0 / 2) / (H0 / 2 - 22 * e));      // near, the same edge as one step back
     const sq = Math.pow(Math.pow(Math.abs(Math.cos(a)), 3.2) + Math.pow(Math.abs(Math.sin(a)), 3.2), -1 / 3.2);
-    return r < sq * (.93 + .06 * noise1(a * 5, es) + .045 * noise2(x / 30, y / 30, es));
+    return r < sq * (.93 + .06 * noise1(a * 5, es) + .045 * noise2(x / 30 / e, y / 30 / e, es));
   };
   else inside = (x, y) => x > M && y > M && x < W - M && y < H - M;
 
@@ -648,11 +676,12 @@ function map(data, opt) {
   const wash = (g, c, a, rings, x) => {
     if (!c || mute) return; const ws2 = hash(seed + 'wash');
     const p = rings.filter(r => r.length > 2).map(r => (x && x.sharp ? r : resample(r.concat([r[0]]), 7)).map(q => x && x.sharp ? q : [q[0] + 1.1 + 1.7 * noise2(q[0] / 26, q[1] / 26, ws2), q[1] + .8 + 1.7 * noise2(q[0] / 26 + 7, q[1] / 26, ws2 + 1)]));
-    if (p.length) washes.push(Object.assign({ g, c, a, p }, x));
+    if (p.length) washes.push(Object.assign({ g, c, a, p }, owner ? { own: owner } : null, x));
   };
+  const spread = (...a) => (part ? a[4].length && washes.push(Object.assign({ g: a[1], c: a[2], a: a[3], p: a[4] }, owner ? { own: owner } : null)) : bleed(...a));      // near, the paint is let run where it is laid, on the phone
   // ---- the paper, and what is on it
-  const occ = new Grid(W, H, 2, 60), free = (x, y) => occ.at(x, y) === 0, seen = (x, y) => inside(x, y) && free(x, y);
-  const roadF = new Grid(W, H, 1, 60).fill(99), off = (x, y) => { const v = roadF.at(x, y); return v === undefined ? 99 : v; };
+  const occ = new Grid(W, H, o.plan ? 8 : 2, 60), free = (x, y) => occ.at(x, y) === 0, seen = (x, y) => inside(x, y) && free(x, y);
+  const roadF = new Grid(W, H, o.plan ? 2 : 1, 60).fill(99), off = (x, y) => { const v = roadF.at(x, y); return v === undefined ? 99 : v; };
   const block = (r, v) => { if (!mute) occ.polygon([r], v === undefined ? 1 : v); };
 
   // ---- choose the streets, the important and the long first. One that would
@@ -660,9 +689,10 @@ function map(data, opt) {
   const room = c => k * [3.2, 2.2, 1.05, .55, .3, .16, .08, .08, .08][c] / u;   // usual spacing, page units
   const zf = Math.max(.52, Math.min(1, Math.sqrt(k / 210)));       // a whole city is drawn with a finer street
   const wide = c => Math.min([13, 11, 8.5, 6.2, 4.9, 4, 3.7, 3.7, 4][c] * zf, Math.max(3.2, room(c) * .13 + 2.4)) * Math.pow(u, .8);
-  const gap = (30 - 20 * Math.pow(d, .75)) * u * (.35 + .65 * zf), near = new Grid(W, H, 2, 60).fill(99), chosen = [], single = [];
-  const cand = [];
-  for (let c = 0; c < 9; c++) for (const bz of [0, 1]) {
+  const gap = (30 - 20 * Math.pow(d, .75)) * u * (.35 + .65 * zf), near = new Grid(W, H, o.plan ? 3 : 2, 60).fill(99), chosen = [], single = [];
+  const cand = [], here = q => [q[0] - ox, q[1] - oy];
+  if (part) for (const [from, to] of [[part.plan.chosen, chosen], [part.plan.single, single]]) for (const e of from) { const p = e.p.map(here); to.push(Object.assign({}, e, { p })); near.brush(p, gap, 1); }
+  else for (let c = 0; c < 9; c++) for (const bz of [0, 1]) {
     if (c > 4 && !bz && !on('alleys')) continue; const set = data.roads.filter(r => r.c === c && !r.l && !r.t && !!r.b === !!bz);
     for (const p of chain(set.map(r => line(r.p)), 40)) cand.push({ c: bz ? 3.5 : c, p, L: lengthOf(p), bz });
   }
@@ -684,19 +714,20 @@ function map(data, opt) {
     }
     for (const p of parts) near.brush(p, g, 1);
   }
-  for (const e of chosen) roadF.brush(e.p, e.w / 2, 7);
+  if (o.plan) near.v = null; for (const e of chosen) roadF.brush(e.p, e.w / 2, 7);
   {
     const g = roadF, mark = new Uint8Array(g.v.length);
     for (let s = 0; s < g.v.length; s++) if (!mark[s] && g.v[s] < 0) {
       const st = [s], all = []; mark[s] = 1;
       while (st.length) { const c = st.pop(); all.push(c); for (const e of [c - 1, c + 1, c - g.nx, c + g.nx]) if (e >= 0 && e < g.v.length && !mark[e] && g.v[e] < 0) { mark[e] = 1; st.push(e); } }
-      if (all.length < 1500 * u * A) for (const c of all) g.v[c] = 1.2;
+      if (all.length < (o.near ? 2500 * u / g.cell / g.cell : 1500 * u * A) && !part) for (const c of all) g.v[c] = 1.2;
     }
-    for (let i = 0; i < g.v.length; i++) if (g.v[i] >= 0 && g.v[i] < 7 && !mark[i]) { let by = false; for (let r = 1; r <= 8 && !by; r++) by = !!(mark[i + r] && g.v[i + r] < 0 || mark[i - r] && g.v[i - r] < 0 || mark[i + r * g.nx] && g.v[i + r * g.nx] < 0 || mark[i - r * g.nx] && g.v[i - r * g.nx] < 0); if (!by) g.v[i] = 9; }
+    if (o.plan) for (let i = chosen.length - 1; i >= 0; i--) { const p = chosen[i].p, q = p[p.length >> 1]; if (off(q[0], q[1]) > 1) chosen.splice(i, 1); }
+    if (!o.near) for (let i = 0; i < g.v.length; i++) if (g.v[i] >= 0 && g.v[i] < 7 && !mark[i]) { let by = false; for (let r = 1; r <= 8 && !by; r++) by = !!(mark[i + r] && g.v[i + r] < 0 || mark[i - r] && g.v[i - r] < 0 || mark[i + r * g.nx] && g.v[i + r * g.nx] < 0 || mark[i - r * g.nx] && g.v[i - r * g.nx] < 0); if (!by) g.v[i] = 9; }
   }
-  const bazF = new Grid(W, H, 2, 60).fill(99); for (const e of chosen) if (e.bz) bazF.brush(e.p, e.w / 2 + 3, 1);
+  const bazF = new Grid(W, H, o.plan ? 9 : 2, 60).fill(99); if (!o.plan) for (const e of chosen) if (e.bz) bazF.brush(e.p, e.w / 2 + 3, 1);
 
-  if (pal.land && on('tint')) {                   // the quarters, coloured in by hand
+  if (pal.land && on('tint') && !o.near) {                   // the quarters, coloured in by hand
     // A colourist took one quarter at a time, went straight over the streets, and
     // let the paint gather along the boundary. No printed map was ever filled in
     // block by block.
@@ -718,7 +749,7 @@ function map(data, opt) {
       bleed(washes, 'land', c, t, full, seed + a, 2.6); washes.push({ g: 'land', c, a: .42, p: full.concat(core).map(r => resample(r.concat([r[0]]), 7).map(q => [q[0] + 2 * noise2(q[0] / 30, q[1] / 30, ws + a), q[1] + 2 * noise2(q[0] / 30 + 5, q[1] / 30, ws + a)])), edge: .3 });
     });
   }
-  for (const e of chosen) if (e.c < 2 && pal.main && on('streets')) washes.push({ g: 'roads', c: pal.main, a: .8, w: Math.max(1.5, e.w - 1.8), line: 1, p: [e.p] });
+  if (!o.near) for (const e of chosen) if (e.c < 2 && pal.main && on('streets')) washes.push({ g: 'roads', c: pal.main, a: .8, w: Math.max(1.5, e.w - 1.8), line: 1, p: [e.p] });
 
   // ---- names and landmarks take their places
   const taken = [], name = q => (o.lang === 'fa' ? q.fa || q.n : o.lang === 'local' ? q.n : q.en || q.n) || '';
@@ -775,7 +806,7 @@ function map(data, opt) {
     }
   };
   const stand = (g, kind, x, y, size, w, extra) => {
-    const Q = rng(seed + g + x.toFixed(0) + ',' + y.toFixed(0)), t = place(kind, x, y, size, Q), fine = Object.assign({ fine: 1, calm: .5, once: 1, reach: 400 }, extra);
+    const Q = rng(seed + g + (x + ox).toFixed(0) + ',' + (y + oy).toFixed(0)), t = place(kind, x, y, size, Q), fine = Object.assign({ fine: 1, calm: .5, once: 1, reach: 400 }, extra);
     if (pal.stone) {
       wash('things', kind === 'cypress' ? '' : pal.paper, .9, [t.body], { sharp: 1 });
       for (const l of t.lines) { const e = l[l.length - 1], shut = dist(l[0], e) < size * .03, base = Math.abs(l[0][1] - e[1]) < size * .09 && l.length > 3; if (l.length > 3 && (shut || base) && areaOf(l) > size * size * .004) wash('things', kind === 'cypress' ? pal.tree : l.dome ? pal.dome : l.door ? pal.door : pal.stone, l.door ? .55 : .92, [soften(l, 42)], { sharp: 1 }); }
@@ -807,18 +838,21 @@ function map(data, opt) {
     }
     return best;
   };
+  // Two languages share one drawing: a name takes the room of the longer of the two, and both stand on the same spot
+  const pair = new Map(), also = (t, q) => { if (o.twin) pair.set(t, neat(q.en || '') || t); return t; }, both = (t, s, kind, w, n) => { if (!o.twin) return [w, n]; const e = pair.get(t) || t, ls = kind === 'street' || kind === 'peak' || kind === 'quarter' ? [e] : fold2(e); return [Math.max(w, Math.max(...ls.map(l => o.twin.measure(l, roleOf(kind)) * s * o.twin.size[roleOf(kind)] * (kind === 'quarter' ? .84 : 1))) + s * .2), Math.max(n, ls.length)]; };
   const soft = [];                                // where texture stops for a word
   // Put a name down. src: where on earth it belongs.
   const lay = (id, t, s, kind, x, y, g, tilt, src, c, x2) => {
     if (!/^#[0-9a-f]{3,6}$/i.test(c || '')) c = undefined;
-    const lone = kind === 'street' || kind === 'peak' || kind === 'quarter', ls = lone ? [t] : fold2(t), w = Math.max(...ls.map(l => measure(l, s, kind))) + s * .2, lf = face[roleOf(kind)], lh = lf.line, h = (ls.length - 1) * s * lh + s * lh * .97, cs2 = Math.cos(g), n = Math.sin(g), at = (a, b) => [x + cs2 * a - n * b, y + n * a + cs2 * b];
+    const lone = kind === 'street' || kind === 'peak' || kind === 'quarter', ls = lone ? [t] : fold2(t), [w, rows] = both(t, s, kind, Math.max(...ls.map(l => measure(l, s, kind))) + s * .2, ls.length), lf = face[roleOf(kind)], lh = lf.line, h = (rows - 1) * s * lh + s * lh * .97, cs2 = Math.cos(g), n = Math.sin(g), at = (a, b) => [x + cs2 * a - n * b, y + n * a + cs2 * b];
     const q = [at(-w / 2, -h / 2), at(w / 2, -h / 2), at(w / 2, h / 2), at(-w / 2, h / 2)]; soft.push(q); spots.push(Object.assign({ id, kind, t, x, y, turn: g * 180 / Math.PI, q }, x2));
     ls.forEach((l, i) => { const e = at(0, (i - (ls.length - 1) / 2) * s * lh + s * lf.mid); labels.push({ id, x: e[0], y: e[1], t: l, s, k: kind, c, r: g * 180 / Math.PI + (ls.length > 1 ? 0 : tilt), lon: src ? src[0] : undefined, lat: src ? src[1] : undefined }); });
+    if (o.twin) { const e = pair.get(t) || t, r = roleOf(kind), l2 = lone ? [e] : fold2(e), s2 = s * o.twin.size[r] * (kind === 'quarter' ? .84 : 1), f2 = o.twin.face[r]; l2.forEach((l, i) => { const p = at(0, (i - (l2.length - 1) / 2) * s2 * f2.line + s2 * f2.mid); o.twin.labels.push({ id, x: p[0], y: p[1], t: l, s: s2, k: kind, c, f: r, r: g * 180 / Math.PI + (l2.length > 1 ? 0 : tilt) }); }); }
   };
   const NAMED = { street: 'streetNames', quarter: 'areaNames', place: 'placeNames', landmark: 'landmarkNames', peak: 'peaks' };
   const broad = [];                               // where the large names went, hidden or not
   const write = (t, q, s, kind, far, angs, limit, src, c) => {
-    const ls = kind === 'street' || kind === 'peak' || kind === 'quarter' ? [t] : fold2(t), w = Math.max(...ls.map(l => measure(l, s, kind))) + s * .2, lh = face[roleOf(kind)].line, f = spotFor(q[0], q[1], w, (ls.length - 1) * s * lh + s * lh * .97, far, angs); if (!f || f.bad > limit) return false;
+    const ls = kind === 'street' || kind === 'peak' || kind === 'quarter' ? [t] : fold2(t), [w, rows] = both(t, s, kind, Math.max(...ls.map(l => measure(l, s, kind))) + s * .2, ls.length), lh = face[roleOf(kind)].line, f = spotFor(q[0], q[1], w, (rows - 1) * s * lh + s * lh * .97, far, angs); if (!f || f.bad > limit) return false;
     const tilt = ls.length > 1 ? 0 : R.in(-.8, .8) * st.loose, id = kind + '|' + t, e = edits[id] || {}; taken.push(f.b); if (kind === 'quarter') { const b = s * face[roleOf(kind)].mid; broad.push([f.x - Math.sin(f.g) * b, f.y + Math.cos(f.g) * b]); } if (e.hide || !on(NAMED[kind])) return true;
     let to = e.at ? P(e.at) : null; if (to && !inside(to[0], to[1])) to = null;    // moved by hand: it stays with that spot on the ground
     lay(id, e.t || t, s * (e.size || 1), kind, to ? to[0] : f.x, to ? to[1] : f.y, e.turn === undefined ? f.g : e.turn * Math.PI / 180, e.turn === undefined ? tilt : 0, src && src.at, e.c || c, { edited: !!edits[id], from: t }); return true;
@@ -833,7 +867,7 @@ function map(data, opt) {
     if (m.t) { const w = measure(m.t, s, kind) / 2; taken.push([q[0] - w, y - s * .6, q[0] + w, y + s * .6]); lay('own|' + m.id, m.t, s, kind, q[0], y, (m.turn || 0) * Math.PI / 180, 0, m.at, m.c || (kind === 'quarter' ? pal.accent : undefined), { own: m.id, ax: q[0], ay: q[1] }); said.add(key(m.t)); }
     else { const r = sz * .6; spots.push({ id: 'own|' + m.id, own: m.id, kind, t: '', x: q[0], y: q[1], ax: q[0], ay: q[1], q: [[q[0] - r, q[1] - r], [q[0] + r, q[1] - r], [q[0] + r, q[1] + r], [q[0] - r, q[1] + r]] }); }
   }
-  if (o.things) {
+  if (o.things && !part) {
     const size = 46 * su * Math.pow(z, .9) * Math.pow(o.text, .5), most = Math.round((4 + 9 * d) * Math.pow(A, .4) / u * more), used = new Set(), count = {};
     const pool = data.marks.concat(data.places.filter(p => p.n === 'بازار' && k < 260).map(p => Object.assign({}, p, { k: 'bazaar', n: 'بازار بزرگ' })));
     const fame = new Map(pool.map(m => [m, famous.findIndex(f => f[0].test(m.n) || f[0].test(m.en || ''))])), rank = m => (fame.get(m) < 0 ? 99 : fame.get(m)), dull = m => (/قبرستان|cemetery|metro|مترو/i.test(m.n + (m.en || '')) || KIND[m.k] === undefined && !THINGS[m.k] ? 9 : m.k === 'flag' || m.k === 'station' ? 4 : 0);
@@ -841,7 +875,7 @@ function map(data, opt) {
       if (marks.length >= most) break; const q = P(m.at), f = fame.get(m), all = (m.n + ' ' + (m.en || '')).toLowerCase(); let kind = KIND[m.k] || m.k;
       if (k < 260 && (dull(m) === 9 || (k < 60 && f < 0 && dull(m)) || (f < 0 && m.s < (k < 60 ? 7 : 2))) || (foreign(m) && f < 0)) continue;
       if (f >= 0) { if (used.has('f' + f)) continue; kind = famous[f][1]; } else if (/tomb|mausoleum|imamzadeh|emamzadeh|آرامگاه|امامزاده|بقعه/.test(all)) kind = 'tomb'; else if (/sardar|gate\b|سردر|دروازه/.test(all)) kind = 'gate'; else if (/bazaar|بازار/.test(all)) kind = 'bazaar'; else if (/palace|کاخ/.test(all)) kind = 'palace';
-      const t = f >= 0 && o.lang !== 'local' ? famous[f][fa ? 2 : 3] : neat(name(m));
+      const t = also(f >= 0 && o.lang !== 'local' ? famous[f][fa ? 2 : 3] : neat(name(m)), f >= 0 ? { en: famous[f][3] } : m);
       if (!t || used.has(m.n) || !THINGS[kind] || (f < 0 && (count[kind] || 0) >= Math.max(2, Math.ceil(most / 6)))) continue;
       const great = GREAT.test(m.n + (m.fa || '')) && kind === 'mosque', s = size * (great ? 1.3 : { tower: 1.25, milad: k < 60 ? 1.45 : 1.9, azadi: 1.15, bazaar: .85, palace: .95, shams: 1.1, houses: .8, airport: .8, tabiat: 1.1, arcade: .8 }[kind] || 1), hw = { bazaar: .75, tabiat: .9, arcade: .85 }[kind] || .62, tall = { milad: 1.05, azadi: .75, tower: 1.05, cypress: 1 }[kind] || .72;
       // two great shrines side by side, as in Karbala: closer than the pen can draw them, so it moves them apart
@@ -853,46 +887,56 @@ function map(data, opt) {
     }
   }
   // summits: a surveyor's triangle, the name, and the height in metres
-  const tops = [];
-  for (const p of (data.peaks || []).map(p => Object.assign({}, p, { q: P(p.at) })).sort((a, b) => (b.ele || 0) - (a.ele || 0) || (a.n < b.n ? -1 : 1))) {
-    if (tops.length >= Math.round(2 + 3 * d)) break;
+  const tops = [], summit = (x, y) => { const r = 6 * su * zz, tri = [[x - r, y + r * .7], [x, y - r], [x + r, y + r * .7], [x - r * .9, y + r * .75]]; owner = [x, y]; layer('peaks'); add('ground', tri, 1.1, { once: 1, calm: .3 }); block(arc(x, y, r * 1.9, r * 1.8, 0, 340, 10)); mute = false; owner = null; };
+  for (const p of part ? [] : (data.peaks || []).map(p => Object.assign({}, p, { q: P(p.at) })).sort((a, b) => (b.ele || 0) - (a.ele || 0) || (a.n < b.n ? -1 : 1))) {
+    if (tops.length >= Math.round(2 + 3 * d) * (o.near ? 20 : 1)) break;
     const [x, y] = p.q, r = 6 * su * zz; if (!p.n || !fits(x - 70 * tx, y - 12, x + 70 * tx, y + 34 * tx) || clash(x - r, y - r, x + r, y + r, 4) || tops.some(t => Math.abs(t.q[0] - x) < 170 * tx && Math.abs(t.q[1] - y) < 60 * tx)) continue;
     tops.push(p); taken.push([x - r - 1, y - r - 1, x + r + 1, y + r]); const tri = [[x - r, y + r * .7], [x, y - r], [x + r, y + r * .7], [x - r * .9, y + r * .75]];
     layer('peaks'); add('ground', tri, 1.1, { once: 1, calm: .3 }); wash('things', pal.accent && pal.stone && pal.land ? pal.accent : '', .8, [tri], { sharp: 1 }); block(arc(x, y, r * 1.9, r * 1.8, 0, 340, 10)); mute = false;
   }
-  if (o.labels) {
+  if (o.labels && !part) {
     const tier = { city: 0, town: 1, suburb: 2, quarter: 2, village: 3, neighbourhood: 3 }, level = [0, -.05, .05];
     const home = p => { const i = known.indexOf(p.n); return (i >= 0 ? 90 - i : 0) + (big.length && inRings(big, p.q[0], p.q[1]) ? 6 : 0) - (p.k === 'village' ? 3 : 0); };
     const places = data.places.map(p => Object.assign({}, p, { q: P(p.at), r: tier[p.k] === undefined ? 3 : tier[p.k] })).filter(p => name(p) && !office.test(name(p)) && inside(p.q[0], p.q[1])).sort((a, b) => foreign(a) - foreign(b) || (b.s || 0) + home(b) - (a.s || 0) - home(a) || a.r - b.r || b.pop - a.pop || (a.n < b.n ? -1 : 1));
     // two or three quarters, written large across the streets
     let huge = Math.round((1 + 2 * d) * Math.pow(A, .3)); const hugeS = (places.length > 14 ? 50 : 60) * tx * (fa ? 1 : .84) / Math.sqrt(Math.max(1, o.text)), anyKnown = places.some(p => known.includes(p.n));
     for (const p of places) {
-      if (!huge) break; const t = neat(name(p)); if (!t || t.length > 11 || said.has(key(t)) || (anyKnown && !known.includes(p.n)) || (!tehran && p.k === 'village')) continue;
+      if (!huge) break; const t = also(neat(name(p)), p); if (!t || t.length > 11 || said.has(key(t)) || (anyKnown && !known.includes(p.n)) || (!tehran && p.k === 'village')) continue;
       if (broad.some(l => Math.hypot(l[0] - p.q[0], l[1] - p.q[1]) < 260 * z)) continue;
       if (!write(t, p.q, hugeS * E('area'), 'quarter', 60 * tx, [R.pick([-1, 1]) * R.in(.05, .16)], 2.4, p, pal.accent)) continue;
       said.add(key(t)); huge--;
     }
-    for (const p of tops) { const m = Math.round(p.ele || 0), t = neat(name(p)) + (m ? ' ' + digits(m) : ''); if (t.length < 27 && write(t, [p.q[0], p.q[1] + 22 * tx], 21 * tx * E('place'), 'peak', 30 * tx, [0], 5, p, pal.accent)) said.add(key(name(p))); }
+    for (const p of tops) { const m = Math.round(p.ele || 0), t = also(neat(name(p)) + (m ? ' ' + digits(m) : ''), { en: (p.en || name(p)) + (m ? ' ' + m : '') }); if (t.length < 27 && write(t, [p.q[0], p.q[1] + 22 * tx], 21 * tx * E('place'), 'peak', 30 * tx, [0], 5, p, pal.accent)) said.add(key(name(p))); }
     let left = Math.round((4 + 12 * d) * Math.pow(A, .5) / Math.max(1, o.text) / Math.pow(u, .5) * more);
-    for (const p of places) { if (!left) break; const t = neat(name(p)); if (!t || t.length > 24 || said.has(key(t))) continue; if (write(t, p.q, [38, 33, 29, 26][p.r] * tx * E('place'), 'place', 44 * tx, level, 1.9, p)) { left--; said.add(key(t)); } }
+    for (const p of places) { if (!left) break; const t = also(neat(name(p)), p); if (!t || t.length > 24 || said.has(key(t))) continue; if (write(t, p.q, [38, 33, 29, 26][p.r] * tx * E('place'), 'place', 44 * tx, level, 1.9, p)) { left--; said.add(key(t)); } }
     // street names lie along their street, in the ground beside it
     let few = Math.round((2 + 13 * d) * Math.pow(A, .4) / Math.max(1, o.text) / u * more), longest = {};
     for (const r of data.roads) { if (r.l || r.t || !name(r) || /کنارگذر|کندرو|تونل|tunnel/i.test(name(r))) continue; const t = neat(name(r)); if (!t || t.length > 20) continue; const p = line(r.p), L = lengthOf(p); if (!longest[t] || L > longest[t].L) longest[t] = { t, p, L, c: r.c, f: foreign(r) }; }
+    if (o.near) {
+      const cell = 700, by = new Map(); longest = {};
+      for (const r of data.roads) { if (r.l || r.t || !name(r) || /کنارگذر|کندرو|تونل|tunnel/i.test(name(r))) continue; const t = neat(name(r)); if (!t || t.length > 20 || (r.en && neat(r.en).length > 26)) continue; also(t, r); const p = line(r.p), q = p[p.length >> 1], at = t + '|' + Math.floor(q[0] / cell) + ',' + Math.floor(q[1] / cell); if (!by.has(at)) by.set(at, { t, c: r.c, f: r.en ? 0 : 1, l: [] }); const e = by.get(at); e.l.push(p); e.c = Math.min(e.c, r.c); }
+      for (const [at, e] of by) for (const p of chain(e.l, 50)) { const L = lengthOf(p); if (!longest[at] || L > longest[at].L) longest[at] = { t: e.t, p, L, c: e.c, f: e.f, at }; }
+    }
     for (const e of Object.values(longest).sort((a, b) => a.f - b.f || a.c - b.c || b.L - a.L)) {
-      if (!few) break; const s = (e.c < 4 ? 21 : 19.5) * tx * E('street'), w = measure(e.t, s, 'street'); if (said.has(key(e.t)) || e.L < w * .5) continue;
+      if (!few) break; const s = (e.c < 4 ? 21 : 19.5) * tx * E('street'), w = measure(e.t, s, 'street'); if (said.has(e.at || key(e.t)) || e.L < w * (o.near ? .8 : .5)) continue;
       const q = resample(e.p, 4), i = Math.floor(q.length / 2), a = q[Math.max(0, i - 8)], b = q[Math.min(q.length - 1, i + 8)]; let g = Math.atan2(b[1] - a[1], b[0] - a[0]); if (g > Math.PI / 2) g -= Math.PI; if (g < -Math.PI / 2) g += Math.PI;
       if (Math.abs(g) > 1.2) continue; let done = false;    // nobody should have to turn the page to read it
-      for (const side of R() < .5 ? [1, -1] : [-1, 1]) { const o2 = wide(e.c) / 2 + s * .52; if (!done && write(e.t, [q[i][0] - Math.sin(g) * o2 * side, q[i][1] + Math.cos(g) * o2 * side], s, 'street', 9 * tx, [g], 1.5, null)) { few--; said.add(key(e.t)); done = true; } }
+      for (const side of R() < .5 ? [1, -1] : [-1, 1]) { const o2 = wide(e.c) / 2 + s * .52; if (!done && write(e.t, [q[i][0] - Math.sin(g) * o2 * side, q[i][1] + Math.cos(g) * o2 * side], s, 'street', 9 * tx, [g], 1.5, null)) { few--; said.add(e.at || key(e.t)); done = true; } }
     }
   }
+  if (o.plan) return { w: W0, h: H0, chosen, single, marks, tops: tops.map(p => p.q), taken, soft, labels: labels.map(l => Object.assign(l, { f: roleOf(l.k) })), geo: { lat: V.lat, lon: V.lon, km: V.km, unitsPerKm: k, bend: wa, per: 240 * zb } };
+  if (part) { const near1 = (x, y, r) => x > -r && y > -r && x < W + r && y < H + r, P1 = part.plan; for (const t of P1.taken) if (t[2] - ox > -60 && t[0] - ox < W + 60 && t[3] - oy > -60 && t[1] - oy < H + 60) taken.push([t[0] - ox, t[1] - oy, t[2] - ox, t[3] - oy]); for (const r of P1.soft) { const q = r.map(here); if (q.some(e => near1(e[0], e[1], 300))) soft.push(q); } for (const t of P1.tops) if (near1(t[0] - ox, t[1] - oy, 60)) summit(t[0] - ox, t[1] - oy); for (const m of P1.marks) { const [x, y] = here([m.x, m.y]); if (near1(x, y, m.size * 2)) marks.push(Object.assign({}, m, { x, y })); } }
   const softF = new Grid(W, H, 2, 60); for (const r of soft) softF.polygon([r], 1);
   const clear = (x, y) => softF.at(x, y) !== 1;
 
-  for (const m of marks.sort((a, b) => b.y - a.y)) layer(m.own ? 'own' : 'landmarks'), stand('landmarks', m.kind, m.x, m.y, m.size, .82, { a: m.at });
+  for (const m of marks.sort((a, b) => b.y - a.y)) layer(m.own ? 'own' : 'landmarks'), (owner = part ? [m.x, m.y] : null), stand('landmarks', m.kind, m.x, m.y, m.size, .82, { a: m.at });
+  owner = null;
 
   // ---- walls. The page is cut where the light changes: the wall on the south
   // and east of a street is pressed hard, the other is a thin line. A bazaar
   // is heavy on both sides, broken wherever an alley comes in.
+  // What is smaller than the margin is seen whole by every window it reaches into, and drawn the same by all: one of them keeps it
+  const whole = r => { if (!part) return null; const b = bounds(r); return b[2] - b[0] < part.m - 12 && b[3] - b[1] < part.m - 12 ? r[0] : null; };
   layer('streets'); const wall = (g, c, wt, isRoad) => {
     const q = resample(c, 2), n = q.length; let run = [q[0]], kind = -1;
     const flush = () => { if (run.length > 1) add(g, simplify(run, .45), kind === 2 ? 1.9 / Math.pow(u, .8) : kind === 1 ? wt * 1.32 : wt * .55, { reach: 420, calm: .42, press: kind ? 1 : 0 }); };
@@ -909,14 +953,15 @@ function map(data, opt) {
   for (const c of roadF.contours()) {
     if (lengthOf(c) < 15 * u) continue;
     const loop = dist(c[0], c[c.length - 1]) < 1e-6; if (loop && areaOf(c) < 45 * u) continue;
-    const s = loop ? simplifyRing(c, .95 * st.smooth) : simplify(c, .95 * st.smooth), q = resample(s, 1.5);
+    owner = loop ? whole(c) : null; const s = loop ? simplifyRing(c, .95 * st.smooth) : simplify(c, .95 * st.smooth), q = resample(s, 1.5);
     for (const p of cut(q, seen, o.frame === 'loose' ? 16 * u : 5)) wall('streets', simplify(p, .4), 1, onStreet);
   }
+  owner = null;
   layer('alleys'); for (const e of single) for (const p of cut(resample(e.p, 2), (x, y) => seen(x, y) && off(x, y) > .3, 9 * u)) add('alleys', simplify(p, .5), .55, { reach: 200, calm: .5 });
   // trees along the avenues: Tehran's streets are lined, and the 1891 map puts
   // a dot for every one
   layer('trees'); if (o.trees && k > 90) for (const e of chosen) if (e.c < 4 && e.w > 6.4 * Math.pow(u, .8)) {
-    const q = resample(e.p, 6.5 * su); for (let i = 1; i < q.length - 1; i++) { const a = q[i - 1], b = q[i + 1], L = dist(a, b) || 1; for (const sd of [1, -1]) { const m = (e.w / 2 - 1.9 * u) * sd, x = q[i][0] - (b[1] - a[1]) / L * m, y = q[i][1] + (b[0] - a[0]) / L * m; if (seen(x, y) && off(x, y) < -1.2 * u && off(x, y) > -2.9 * u && R() < .93) add('streets', [[x - .35, y - .2], [x + .4, y + .25]], .95, { once: 1, calm: 0, dot: 1 }); } }
+    const q = resample(e.p, 6.5 * su); for (let i = 1; i < q.length - 1; i++) { const a = q[i - 1], b = q[i + 1], L = dist(a, b) || 1; for (const sd of [1, -1]) { const m = (e.w / 2 - 1.9 * u) * sd, x = q[i][0] - (b[1] - a[1]) / L * m, y = q[i][1] + (b[0] - a[0]) / L * m; if (seen(x, y) && off(x, y) < -1.2 * u && off(x, y) > -2.9 * u && R() < .93) { if (part) grown.push([4, spot(x + ox), spot(y + oy)]); else add('streets', [[x - .35, y - .2], [x + .4, y + .25]], .95, { once: 1, calm: 0, dot: 1 }); } } }
   }
 
   // ---- gardens: a wall, and inside it hatched crowns, small rings, little c
@@ -930,9 +975,9 @@ function map(data, opt) {
   const built = new Grid(W, H, 2, 60); for (const b of builds) built.polygon([b[0]], 1);
   const gd = new Grid(W, H, 2, 60), greens = data.green.map(line).filter(r => areaOf(r) > 60 * u); for (const r of greens) gd.polygon([r], 1);
   if (pal.green) {
-    for (const r of greens) if (on('parks')) bleed(washes, 'green', pal.green, .85, [simplifyRing(r, 1.6)], seed + r.length, 1.9);
+    for (const r of greens) if (on('parks')) spread(washes, 'green', pal.green, .85, [simplifyRing(r, 1.6)], seed + r.length, 1.9);
     layer('parks'); for (const r of data.graves.map(line)) if (areaOf(r) > 120) wash('green', pal.green, .4, [simplifyRing(r, 1.6)]);
-    layer('water'); for (const r of wets) if (!mute) bleed(washes, 'water', pal.water, .9, [r, ...dry(r)].map(q => simplifyRing(q, 1.2)), seed + r.length, 1.4);
+    layer('water'); for (const r of wets) if (!mute) spread(washes, 'water', pal.water, .9, [r, ...dry(r)].map(q => simplifyRing(q, 1.2)), seed + r.length, 1.4);
     if (sea) { const f = new Grid(W, H, 3, 60); for (let j = 0; j < f.ny; j++) for (let i = 0; i < f.nx; i++) f.v[j * f.nx + i] = i && j && i < f.nx - 1 && j < f.ny - 1 && sea.at(i * 3 - 60, j * 3 - 60) === 1 ? -1 : 1; const c = f.contours().filter(r => areaOf(r) > 80).map(r => simplifyRing(r, 1.4)); if (c.length) wash('water', pal.water, .7, c, { edge: .7 }); }
     layer('buildings'); if (pal.build) for (const b of builds.slice(0, 900)) wash('build', pal.build, .8, b.map(r => simplifyRing(r, 1.3)));
   }
@@ -944,7 +989,8 @@ function map(data, opt) {
     const Q = rng(seed + 'garden'), cap = Math.min(5200 * A, cover / (17 * u)) * (.35 + .9 * d), crowns = [], tries = Math.min(90000 * A, cap * 22 * Math.max(1, W * H / Math.max(cover, 1) * .5)); let n = 0;
     for (let i = 0; i < tries && n < cap; i++) {
       const x = Q() * W, y = Q() * H; if (!ok(x, y)) continue;
-      const clump = noise2(x / 24, y / 24, ws + 77), z = Q(); let r;
+      const clump = noise2((x + ox) / 24, (y + oy) / 24, ws + 77), z = Q(); let r;
+      if (part) { const kind = z < .1 + .2 * Math.max(0, clump) && i < tries * .5 ? 0 : z < .42 ? 1 : z < .56 ? 2 : 3, X = spot(x + ox), Y = spot(y + oy); r = tuft(kind, X, Y, su).r; if ((kind === 0 && (!ok(x + r, y) || !ok(x - r, y) || !ok(x, y + r) || !ok(x, y - r))) || !clearOf(x, y, kind === 3 ? (1 - .35 * clump) * su : r + .6)) continue; grown.push([kind, X, Y]); n++; continue; }
       if (z < .1 + .2 * Math.max(0, clump) && i < tries * .5) {                         // a crown, hatched
         r = Q.in(2.5, 4.3) * su; if (!ok(x + r, y) || !ok(x - r, y) || !ok(x, y + r) || !ok(x, y - r) || !clearOf(x, y, r + .7)) continue;
         const tilt = Q.in(-.5, .5), e = Q.in(.68, .95), a0 = Q.in(0, 6), ring = Array.from({ length: 10 }, (_, j) => { const a = a0 + j * .7, X = Math.cos(a) * r, Y = Math.sin(a) * r * e * (1 + .08 * Math.sin(j * 2.3)); return [x + X * Math.cos(tilt) - Y * Math.sin(tilt), y + X * Math.sin(tilt) + Y * Math.cos(tilt)]; });
@@ -954,16 +1000,18 @@ function map(data, opt) {
       else { if (!clearOf(x, y, (1 - .35 * clump) * su)) continue; add(g, [[x - .3, y - .15], [x + .35, y + .3]], Q.in(.6, 1.05), { once: 1, calm: 0, dot: 1 }); }
       n++;
     }
-    if (crowns.length) wash('trees', pal.tree, .75, crowns, { sharp: 1 });
+    if (crowns.length && !part) wash('trees', pal.tree, .75, crowns, { sharp: 1 });
     // a few cypresses stand up in pairs, as they do around Tabriz in 1538
-    let pairs = Math.round(Math.min(9, cover / 9000) / u); for (let i = 0; i < 900 && pairs > 0; i++) { const x = Q() * W, y = Q() * H, s = 27 * su; if (!ok(x, y) || !ok(x + 6 * su, y) || !ok(x, y - s * .7) || clash(x - 9 * su, y - s, x + 14 * su, y, 4)) continue; taken.push([x - 9 * su, y - s, x + 14 * su, y]); for (const e of [0, 7.5]) { const X = x + e * su, S = s * Q.in(.85, 1.1), clr = arc(X, y - S * .52, S * .2, S * .56, 0, 360, 14); for (let j = strokes.length - 1; j >= 0 && strokes[j].g === g; j--) if (inRings([clr], strokes[j].p[0][0], strokes[j].p[0][1])) strokes.splice(j, 1); stand('landmarks', 'cypress', X, y, S, .7); } pairs--; }
+    let pairs = Math.round(Math.min(9, cover / 9000) / u); for (let i = 0; i < 900 && pairs > 0; i++) { const x = Q() * W, y = Q() * H, s = 27 * su; if (!ok(x, y) || !ok(x + 6 * su, y) || !ok(x, y - s * .7) || clash(x - 9 * su, y - s, x + 14 * su, y, 4)) continue; taken.push([x - 9 * su, y - s, x + 14 * su, y]); for (const e of [0, 7.5]) { const X = x + e * su, S = s * Q.in(.85, 1.1), clr = arc(X, y - S * .52, S * .2, S * .56, 0, 360, 14); for (let j = strokes.length - 1; j >= 0 && strokes[j].g === g; j--) if (inRings([clr], strokes[j].p[0][0], strokes[j].p[0][1])) strokes.splice(j, 1); if (part) for (let j = grown.length - 1; j >= 0; j--) if (Math.abs(grown[j][1] - ox - X) < S && inRings([clr], grown[j][1] - ox, grown[j][2] - oy)) grown.splice(j, 1); stand('landmarks', 'cypress', X, y, S, .7); } pairs--; }
     layer('parks'); const inGarden = (x, y) => gd.at(x, y) === 1;
-    for (const r of greens) for (const p of cut(resample(simplifyRing(r, 1.8 * st.smooth), 1.6), (x, y) => see2(x, y) && off(x, y) > 1.8, 8)) wall('gardens', simplify(p, .4), .85, (x, y) => !inGarden(x, y));
+    for (const r of greens) for (const p of cut(resample(((owner = whole(r)), simplifyRing(r, 1.8 * st.smooth)), 1.6), (x, y) => see2(x, y) && off(x, y) > 1.8, 8)) wall('gardens', simplify(p, .4), .85, (x, y) => !inGarden(x, y));
+    owner = null;
   }
 
   // ---- buildings of note: tight hatching, each at its own slant, the
   // courtyards left as paper
   layer('buildings'); for (const b of builds.slice(0, 900)) {
+    if (part) { owner = whole(b[0]); R = rng(seed + 'b' + Math.round(b[0][0][0] + ox) + ',' + Math.round(b[0][0][1] + oy)); }
     const s = b.map(r => simplifyRing(r, 1.3)), c = areaOf(s[0]); if (s[0].length < 4) continue;
     const ok = (x, y) => see2(x, y) && off(x, y) > .8, vis = resample(s[0], 2); if (vis.filter(q => ok(q[0], q[1])).length < vis.length * .55) continue;
     let ax = 0, ay = 0, bl = 0; for (let i = 1; i < s[0].length; i++) { const L = dist(s[0][i - 1], s[0][i]); if (L > bl) { bl = L; ax = s[0][i][0] - s[0][i - 1][0]; ay = s[0][i][1] - s[0][i - 1][1]; } }
@@ -971,6 +1019,7 @@ function map(data, opt) {
     if (c > 60 * u) hatch('buildings', rings, a, (c > 900 ? 3.5 : 2.9) * Math.pow(u, .8), .52, ok); if (c > 700 && R() < .22) hatch('buildings', rings, a + 1.35, 3.6 * Math.pow(u, .8), .45, ok);
     const inB = (x, y) => inRings(rings, x, y); for (const r of s) for (const p of cut(resample(r, 1.6), ok, 4)) wall('buildings', simplify(p, .4), .8, (x, y) => !inB(x, y));
   }
+  owner = null;
   layer('parks'); for (const r of data.graves.map(line)) {        // graveyards: rows of short dashes
     if (areaOf(r) < 120 * u) continue; const [x0, y0, x1, y1] = bounds(r); let row = 0;
     for (let y = Math.max(y0, 0); y < Math.min(y1, H); y += 4.6 * su, row++) for (let x = Math.max(x0, 0) + (row % 2) * 4; x < Math.min(x1, W); x += R.in(7, 9.5) * su) if (inRings([r], x, y) && inRings([r], x + 4, y) && see2(x, y) && off(x, y) > 2) add('gardens', [[x, y], [x + R.in(3, 4.6) * su, y + R.in(-.4, .4)]], .55, { once: 1, calm: .2 });
@@ -980,11 +1029,13 @@ function map(data, opt) {
   // ---- water: short broken dashes
   layer('water'); const under = (x, y) => see2(x, y) && off(x, y) > .6;
   for (const r of wets) {
+    if (part) { owner = whole(r); R = rng(seed + 'w' + Math.round(r[0][0] + ox) + ',' + Math.round(r[0][1] + oy)); }
     const holes = dry(r), body = [r, ...holes].map(q => (q.length > 300 ? simplifyRing(q, 1) : q));
     for (const q of [r, ...holes]) for (const c of cut(resample(simplifyRing(q, 1.3 * st.smooth), 2), (x, y) => under(x, y) && !amid(x, y), 5)) add('water', simplify(c, .4), .85, { calm: .5 });
     const [x0, y0, x1, y1] = bounds(r); let row = 0; if (areaOf(r) < 60 * u) continue;
     for (let y = Math.max(y0, 0) + 3; y < Math.min(y1, H); y += 3.7 * su, row++) for (let x = Math.max(x0, 0) + R.in(0, 6); x < Math.min(x1, W);) { const L = R.in(3.5, 8) * su; if (inRings(body, x - 1.5, y) && inRings(body, x + L + 1.5, y) && under(x, y) && under(x + L, y)) add('water', [[x, y], [x + L, y + R.in(-.3, .3)]], .5, { once: 1, calm: .25 }); x += L + R.in(2.2, 4.5) * su; }
   }
+  owner = null;
   if (sea) {
     // From the 1570s nearly every engraver marked the wet side of a coast with
     // short level strokes; far out, the sea is left alone but for a few waves.
@@ -1014,9 +1065,9 @@ function map(data, opt) {
   // and the ridge itself are left white. (Lehmann, 1799.)
   layer('hills'); if (data.relief && data.relief.h) {
     const g = data.relief, cell = (g.e - g.w) * kx / (g.nx - 1), at = (i, j) => g.h[Math.max(0, Math.min(g.ny - 1, j)) * g.nx + Math.max(0, Math.min(g.nx - 1, i))];
-    const gradAt = (x, y) => { const lon = V.lon + (x - W / 2) / (kx * k), lat = V.lat - (y - H / 2) / (111.2 * k), fi = (lon - g.w) / (g.e - g.w) * (g.nx - 1), fj = (g.n - lat) / (g.n - g.s) * (g.ny - 1), i = Math.floor(fi), j = Math.floor(fj), a = fi - i, b = fj - j; if (i < 0 || j < 0 || i > g.nx - 2 || j > g.ny - 2) return [0, 0]; const G = (p, q) => [(at(p + 1, q) - at(p - 1, q)) / (2000 * cell), (at(p, q + 1) - at(p, q - 1)) / (2000 * cell)], A = G(i, j), B = G(i + 1, j), C = G(i, j + 1), D = G(i + 1, j + 1); return [0, 1].map(m => (A[m] * (1 - a) + B[m] * a) * (1 - b) + (C[m] * (1 - a) + D[m] * a) * b); };
+    const gradAt = (x, y) => { const lon = V.lon + (x + ox - W0 / 2) / (kx * k), lat = V.lat - (y + oy - H0 / 2) / (111.2 * k), fi = (lon - g.w) / (g.e - g.w) * (g.nx - 1), fj = (g.n - lat) / (g.n - g.s) * (g.ny - 1), i = Math.floor(fi), j = Math.floor(fj), a = fi - i, b = fj - j; if (i < 0 || j < 0 || i > g.nx - 2 || j > g.ny - 2) return [0, 0]; const G = (p, q) => [(at(p + 1, q) - at(p - 1, q)) / (2000 * cell), (at(p, q + 1) - at(p, q - 1)) / (2000 * cell)], A = G(i, j), B = G(i + 1, j), C = G(i, j + 1), D = G(i + 1, j + 1); return [0, 1].map(m => (A[m] * (1 - a) + B[m] * a) * (1 - b) + (C[m] * (1 - a) + D[m] * a) * b); };
     const Q = rng(seed + 'ground'), nr = new Grid(W, H, 1.5, 60).fill(99), t0 = .19, open = (x, y) => see2(x, y) && off(x, y) > 3 && gd.at(x, y) !== 1 && built.at(x, y) !== 1 && wet.at(x, y) !== 1; let n = 0; const cap = 3800 / u * (.45 + d) * A;
-    if (pal.hill) for (const [lim, c, a, dark] of [[t0 * .9, pal.hill, .6, 0], [.36, pal.hill2, .3, 1]]) {
+    if (pal.hill && !part) for (const [lim, c, a, dark] of [[t0 * .9, pal.hill, .6, 0], [.36, pal.hill2, .3, 1]]) {
       if (!c) continue; const f = new Grid(W, H, 6, 60);
       for (let j = 0; j < f.ny; j++) for (let i = 0; i < f.nx; i++) { const v = gradAt(i * 6 - 60, j * 6 - 60), m = Math.hypot(v[0], v[1]); f.v[j * f.nx + i] = i && j && i < f.nx - 1 && j < f.ny - 1 ? lim - m * (dark ? .55 - .45 * (v[0] * .7 + v[1] * .7) / (m || 1) : 1) : 1; }
       const r = f.contours().filter(r => areaOf(r) > 260); if (r.length && !mute) bleed(washes, 'hill', c, a, r.map(e => simplifyRing(e, 2)), seed + dark, 3.4);
@@ -1096,7 +1147,7 @@ function map(data, opt) {
   if (o.frame === 'city') clip = big[0] || clip; else if (o.frame === 'loose') clip = Array.from({ length: 120 }, (_, i) => { const a = i * Math.PI / 60; let r = 20; while (r < W + H && inside(W / 2 + Math.cos(a) * r, H / 2 + Math.sin(a) * r)) r += 4; return [W / 2 + Math.cos(a) * r, H / 2 + Math.sin(a) * r]; });
 
   mute = false; strokes.sort((a, b) => LAYERS.indexOf(a.g) - LAYERS.indexOf(b.g));
-  return { kind: 'map', w: W, h: H, unit: Math.pow(u, .35), seed, style: o.style || {}, strokes, labels, washes, clip, fonts: face, palette: { ink: pal.ink, paper: pal.paper, halo: pal.halo },
+  return { kind: 'map', w: W, h: H, unit: Math.pow(u, .35), seed, style: o.style || {}, strokes, labels, washes, clip, grown, fonts: face, palette: { ink: pal.ink, paper: pal.paper, halo: pal.halo },
     geo: { lat: V.lat, lon: V.lon, km: V.km, unitsPerKm: k, bend: wa, per: 240 * z, inset: M, project: (lon, lat) => P([lon, lat]), unproject: back }, spots };
 }
 
@@ -1610,5 +1661,5 @@ function play(canvas, scene, opt) {
   return { stop() { alive = false; clearTimeout(guard); cancelAnimationFrame(timer); }, replay() { cancelAnimationFrame(timer); alive = true; drawOn(); } };
 }
 
-return { map, trace, ink, svg, json, play, paint, projector, unprojector, paperOf, inkOf, PENS, PALETTES, THINGS, FACES, roleOf, wordShape, rng, hash };
+return { map, trace, ink, bleed, tuft, simplify, trail, resample, styleOf, words: paintWords, svg, json, play, paint, projector, unprojector, paperOf, inkOf, PENS, PALETTES, THINGS, FACES, roleOf, wordShape, rng, hash };
 });

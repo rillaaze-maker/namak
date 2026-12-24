@@ -2,9 +2,9 @@
  * The app, its places and drawings are kept whole. Squares of the map are kept as
  * they are seen, or all at once when asked. VERSION is written by namak_app.py. */
 importScripts('piece.js');
-const VERSION = '3b5621c1ef';
+const VERSION = '270253208b';
 const SHELL = 'namak-' + VERSION, MAP = 'namak-map';
-const FILES = ['./', 'app.css', 'look.css', 'app.js', 'board.js', 'piece.js', 'hand.js', 'icons.js', 'words.json', 'places.json', 'look.json', 'fonts/names.woff2', 'manifest.webmanifest', 'icons/stone.svg', 'icons/192.png', 'LICENSES.txt'];
+const FILES = ['./', 'app.css', 'look.css', 'app.js', 'board.js', 'piece.js', 'hand.js', 'near.js', 'icons.js', 'words.json', 'places.json', 'look.json', 'fonts/names.woff2', 'manifest.webmanifest', 'icons/stone.svg', 'icons/192.png', 'LICENSES.txt'];
 const fresh = u => new Request(u, { cache: 'reload' }), wrap = b => new Response(b, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(b.byteLength), 'X-Piece': '1' } });
 const asked = u => { const m = /[?&]at=(\d+)-(\d+)$/.exec(u); return m && [u.slice(0, m.index), +m[1], +m[2]]; };
 // A square of the map: from the phone if it is there, or fetched and kept
@@ -19,7 +19,7 @@ self.addEventListener('install', e => e.waitUntil((async () => {
 
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('namak-') && k !== SHELL && k !== MAP) await caches.delete(k);
-  const c = await caches.open(SHELL), m = await caches.open(MAP), now = new Set(); for (const r of await c.keys()) if (r.url.endsWith('/map.json')) now.add((await (await c.match(r)).json()).v); for (const r of await m.keys()) if (!now.has(new URL(r.url).searchParams.get('v')) || !asked(r.url)) await m.delete(r);
+  const c = await caches.open(SHELL), m = await caches.open(MAP), now = new Set(); for (const r of await c.keys()) if (r.url.endsWith('/map.json')) { const d = await (await c.match(r)).json(); now.add(d.v); if (d.near) now.add(d.near.v); } for (const r of await m.keys()) if (!now.has(new URL(r.url).searchParams.get('v')) || !asked(r.url)) await m.delete(r);
   await self.clients.claim();
 })()));
 
