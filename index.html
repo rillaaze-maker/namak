@@ -36,16 +36,17 @@
 </nav>
 <dialog id="story"><article>
   <button class="i close"></button>
-  <canvas id="art" aria-hidden="true"></canvas>
+  <div class="hero" aria-hidden="true"><i class="wet"></i><canvas id="art"></canvas><canvas class="seal"></canvas></div>
   <div class="tell">
-    <h1></h1><p class="name"></p><p class="why"></p><p class="facts"></p><p class="note"></p>
+    <p class="mark"></p><h1></h1><p class="name"></p><p class="why"></p><ul class="facts"></ul>
+    <button class="scrap"></button>
     <a class="go" target="_blank" rel="noopener"></a>
     <div class="more"><button class="eat"></button><button class="i send"></button><a class="i insta" target="_blank" rel="noopener"></a></div>
-    <div class="mark"><canvas width="168" height="168" aria-hidden="true"></canvas><span></span></div>
+    <p class="note" role="status"></p>
   </div>
 </article></dialog>
 <dialog id="list"><article><button class="i close"></button><h1></h1><p class="count"></p><div class="cities"></div><input type="search" hidden><ol></ol></article></dialog>
-<dialog id="more"><article><button class="i close"></button><h1></h1><div class="text"></div><button class="lang"></button><button class="keep"></button><button class="add" hidden></button><p class="how"></p><p class="small"></p></article></dialog>
-<script src="icons.js"></script><script src="hand.js"></script><script src="piece.js"></script><script src="board.js"></script><script src="app.js"></script>
+<dialog id="more"><article><div class="bar"><button class="i close"></button><button class="lang"></button></div><h1></h1><div class="text"></div><button class="keep"></button><button class="add" hidden></button><p class="how"></p><p class="small"></p></article></dialog>
+<script src="icons.js"></script><script src="hand.js"></script><script src="piece.js"></script><script src="board.js"></script><script src="leaf.js"></script><script src="app.js"></script>
 </body>
 </html>
